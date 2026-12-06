@@ -1,225 +1,143 @@
+
 <?php
-declare(strict_types=1);
-
-/**
-* MDRRMO Response Emergency System
-* Command Center - Incident List API
-*
-* Endpoint:
-* GET /api/incidents/list.php
-*
-* Optional query parameters:
-* ?status=reported
-* ?type=Flood
-* ?limit=100
-*/
-
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
-/**
-* Send a JSON response without conflicting with other API files.
-*/
-function mdrrmoIncidentListResponse(
-   int $statusCode,
-   array $payload
-): void {
-   http_response_code($statusCode);
-
-   echo json_encode(
-       $payload,
-       JSON_UNESCAPED_SLASHES |
-       JSON_INVALID_UTF8_SUBSTITUTE
-   );
-
-   exit;
-}
-
-/**
-* Handle CORS preflight requests.
-*/
+// Handle browser preflight requests
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-   http_response_code(204);
-   exit;
+    http_response_code(204);
+    exit;
 }
 
-/**
-* Only GET requests are allowed.
-*/
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-   header('Allow: GET, OPTIONS');
+    http_response_code(405);
 
-   mdrrmoIncidentListResponse(405, [
-       'success' => false,
-       'message' => 'Method not allowed. Use GET to retrieve incidents.'
-   ]);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Method not allowed. Use GET.'
+    ]);
+
+    exit;
 }
 
 try {
-   /**
-    * Load the PostgreSQL connection helper.
-    *
-    * Assumes the deployed structure places src/ at /var/www/src/.
-    * Confirm this path against your Dockerfile.
-    */
-   $databaseFile = dirname(_DIR_, 3)
-       . '/src/db_connection.php';
+    /*
+     * Load database connection.
+     *
+     * Expected structure:
+     * /var/www/
+     *   ├── api/
+     *   │   └── incidents/
+     *   │       └── list.php
+     *   └── src/
+     *       └── db_connection.php
+     *
+     * dirname(__DIR__, 2) moves from:
+     * /var/www/api/incidents
+     * to:
+     * /var/www
+     */
+    $databaseFile = dirname(__DIR__, 2) . '/src/db_connection.php';
 
-   if (
-       !is_file($databaseFile) ||
-       !is_readable($databaseFile)
-   ) {
-       throw new RuntimeException(
-           'Database connection helper not found or unreadable: '
-           . $databaseFile
-       );
-   }
+    if (!file_exists($databaseFile)) {
+        throw new Exception(
+            'Database connection file not found: ' . $databaseFile
+        );
+    }
 
-   require_once $databaseFile;
+    require_once $databaseFile;
 
-   if (!function_exists('getDatabaseConnection')) {
-       throw new RuntimeException(
-           'getDatabaseConnection() is not defined in db_connection.php.'
-       );
-   }
+    /*
+     * The connection file is expected to provide a PDO
+     * connection named $pdo.
+     */
+    if (!isset($pdo) || !($pdo instanceof PDO)) {
+        throw new Exception(
+            'Database connection is unavailable. Check db_connection.php.'
+        );
+    }
 
-   $pdo = getDatabaseConnection();
+    /*
+     * Retrieve incident reports.
+     *
+     * Adjust table or column names below if your actual
+     * database schema uses different names.
+     */
+    $sql = "
+        SELECT
+            incident_id,
+            emergency_type,
+            description,
+            persons_affected,
+            latitude,
+            longitude,
+            gps_accuracy,
+            status,
+            reported_at
+        FROM incident_reports
+        ORDER BY reported_at DESC
+    ";
 
-   if (!$pdo instanceof PDO) {
-       throw new RuntimeException(
-           'Database helper did not return a valid PDO connection.'
-       );
-   }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute();
 
-   /**
-    * Build the incident query.
-    */
-   $sql = '
-       SELECT
-           incident_id,
-           emergency_type,
-           description,
-           persons_affected,
-           latitude,
-           longitude,
-           gps_accuracy,
-           status,
-           reported_at
-       FROM public.emergency_incidents
-       WHERE 1 = 1
-   ';
+    $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-   $params = [];
+    /*
+     * Normalize the returned records.
+     */
+    $data = [];
 
-   /**
-    * Optional status filter.
-    * Example: ?status=reported
-    */
-   if (
-       isset($_GET['status']) &&
-       trim((string) $_GET['status']) !== ''
-   ) {
-       $sql .= ' AND LOWER(status) = LOWER(:status)';
-       $params['status'] = trim((string) $_GET['status']);
-   }
+    foreach ($incidents as $row) {
+        $data[] = [
+            'incident_id' => isset($row['incident_id'])
+                ? (int) $row['incident_id']
+                : null,
 
-   /**
-    * Optional emergency type filter.
-    * Example: ?type=Flood
-    */
-   if (
-       isset($_GET['type']) &&
-       trim((string) $_GET['type']) !== ''
-   ) {
-       $sql .= ' AND LOWER(emergency_type) = LOWER(:type)';
-       $params['type'] = trim((string) $_GET['type']);
-   }
+            'emergency_type' => $row['emergency_type'] ?? 'Other',
 
-   /**
-    * Validate the requested limit.
-    * Default: 100; minimum: 1; maximum: 500.
-    */
-   $requestedLimit = filter_input(
-       INPUT_GET,
-       'limit',
-       FILTER_VALIDATE_INT
-   );
+            'description' => $row['description'] ?? '',
 
-   if ($requestedLimit === false || $requestedLimit === null) {
-       $requestedLimit = 100;
-   }
+            'persons_affected' => isset($row['persons_affected'])
+                ? (int) $row['persons_affected']
+                : 0,
 
-   $limit = max(1, min(500, $requestedLimit));
+            'latitude' => isset($row['latitude'])
+                ? (float) $row['latitude']
+                : null,
 
-   $sql .= '
-       ORDER BY reported_at DESC NULLS LAST, incident_id DESC
-       LIMIT ' . $limit;
+            'longitude' => isset($row['longitude'])
+                ? (float) $row['longitude']
+                : null,
 
-   /**
-    * Execute the query.
-    */
-   $stmt = $pdo->prepare($sql);
-   $stmt->execute($params);
+            'gps_accuracy' => isset($row['gps_accuracy'])
+                ? (float) $row['gps_accuracy']
+                : null,
 
-   $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            'status' => $row['status'] ?? 'reported',
 
-   /**
-    * Convert numeric database values to JSON numbers
-    * for the Command Center map and dashboard.
-    */
-   foreach ($incidents as &$incident) {
-       if (isset($incident['incident_id'])) {
-           $incident['incident_id'] =
-               (int) $incident['incident_id'];
-       }
+            'reported_at' => $row['reported_at'] ?? null
+        ];
+    }
 
-       if (
-           isset($incident['persons_affected']) &&
-           is_numeric($incident['persons_affected'])
-       ) {
-           $incident['persons_affected'] =
-               (int) $incident['persons_affected'];
-       }
+    http_response_code(200);
 
-       foreach (
-           ['latitude', 'longitude', 'gps_accuracy'] as $field
-       ) {
-           if (
-               isset($incident[$field]) &&
-               is_numeric($incident[$field])
-           ) {
-               $incident[$field] =
-                   (float) $incident[$field];
-           }
-       }
-   }
-
-   unset($incident);
-
-   /**
-    * Return the incident data.
-    */
-   mdrrmoIncidentListResponse(200, [
-       'success' => true,
-       'message' => 'Emergency reports retrieved successfully.',
-       'count' => count($incidents),
-       'data' => $incidents
-   ]);
+    echo json_encode([
+        'success' => true,
+        'message' => 'Incident reports retrieved successfully.',
+        'count' => count($data),
+        'data' => $data
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 
 } catch (Throwable $e) {
-   /**
-    * Log technical details on the server only.
-    */
-   error_log(
-       'MDRRMO incident list API error: ' .
-       $e->getMessage()
-   );
+    error_log('Incident API Error: ' . $e->getMessage());
 
-   mdrrmoIncidentListResponse(500, [
-       'success' => false,
-       'message' => 'Unable to retrieve incident reports. Check the Render server logs.'
-   ]);
+    http_response_code(500);
+
+    echo json_encode([
+        'success' => false,
+        'message' => 'Unable to retrieve incident reports. Check the Render server logs.'
+    ]);
 }
