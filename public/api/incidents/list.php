@@ -1,6 +1,6 @@
 <?php
-// IMPORTANT: This must be the very first content in the file.
-// Save as UTF-8 without BOM.
+// Save this file as UTF-8 without BOM.
+// Make sure there is nothing before <?php.
 
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
@@ -12,12 +12,13 @@ header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
-function sendJson($statusCode, $payload) {
-    if (ob_get_length()) {
+function sendJson(int $status, array $payload): void
+{
+    if (ob_get_level() > 0) {
         ob_clean();
     }
 
-    http_response_code($statusCode);
+    http_response_code($status);
 
     echo json_encode(
         $payload,
@@ -29,7 +30,8 @@ function sendJson($statusCode, $payload) {
 
 // Handle browser preflight requests
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    sendJson(200, ['success' => true]);
+    http_response_code(204);
+    exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -40,21 +42,30 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 try {
+    // Load database connection helper
     $databaseFile = dirname(__DIR__, 2) . '/src/db_connection.php';
 
     if (!file_exists($databaseFile)) {
-        throw new Exception('Database connection file not found: ' . $databaseFile);
+        throw new RuntimeException('Database connection file not found.');
     }
 
     require_once $databaseFile;
 
-    if (!isset($pdo) || !($pdo instanceof PDO)) {
-        throw new Exception('PDO connection variable $pdo is unavailable.');
+    // IMPORTANT: Your db_connection.php provides this function.
+    if (!function_exists('getDatabaseConnection')) {
+        throw new RuntimeException(
+            'getDatabaseConnection() function is unavailable.'
+        );
     }
 
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    // Establish the actual PDO connection.
+    $pdo = getDatabaseConnection();
 
+    if (!($pdo instanceof PDO)) {
+        throw new RuntimeException('Invalid database connection.');
+    }
+
+    // Retrieve incident reports from PostgreSQL.
     $sql = "
         SELECT
             incident_id,
@@ -73,7 +84,7 @@ try {
     $stmt = $pdo->prepare($sql);
     $stmt->execute();
 
-    $incidents = $stmt->fetchAll();
+    $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $data = [];
 
@@ -111,10 +122,10 @@ try {
 
 } catch (Throwable $e) {
     error_log(
-        'Incident API Error: ' .
+        'MDRRMO Incident API Error: ' .
         $e->getMessage() .
-        ' in ' . $e->getFile() .
-        ' on line ' . $e->getLine()
+        ' at ' . $e->getFile() .
+        ':' . $e->getLine()
     );
 
     sendJson(500, [
