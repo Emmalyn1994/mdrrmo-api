@@ -1,6 +1,9 @@
 <?php
-// Save this file as UTF-8 without BOM.
-// Make sure there is nothing before <?php.
+declare(strict_types=1);
+
+// MDRRMO Incident Listing API
+// Endpoint: GET /api/incidents/list.php
+// Database table: public.emergency_incidents
 
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
@@ -11,8 +14,10 @@ header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Pragma: no-cache');
 
-function sendJson(int $status, array $payload): void
+function sendJson(int $status, array $payload): never
 {
     if (ob_get_level() > 0) {
         ob_clean();
@@ -22,19 +27,24 @@ function sendJson(int $status, array $payload): void
 
     echo json_encode(
         $payload,
-        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
+        JSON_UNESCAPED_SLASHES |
+        JSON_UNESCAPED_UNICODE |
+        JSON_INVALID_UTF8_SUBSTITUTE
     );
 
     exit;
 }
 
-// Handle browser preflight requests
+// Handle browser preflight requests.
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
     exit;
 }
 
+// Only GET is permitted.
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    header('Allow: GET, OPTIONS');
+
     sendJson(405, [
         'success' => false,
         'message' => 'Method not allowed. Use GET.'
@@ -42,30 +52,54 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 try {
-    // Load database connection helper
+
+    /*
+     * DATABASE CONNECTION
+     *
+     * Expected project structure:
+     *
+     * project/
+     * ├── src/
+     * │   └── db_connection.php
+     * └── api/
+     *     └── incidents/
+     *         ├── create.php
+     *         └── list.php
+     */
+
     $databaseFile = dirname(__DIR__, 2) . '/src/db_connection.php';
 
-    if (!file_exists($databaseFile)) {
-        throw new RuntimeException('Database connection file not found.');
+    if (!is_file($databaseFile)) {
+        throw new RuntimeException(
+            'Database connection file not found: ' . $databaseFile
+        );
     }
 
     require_once $databaseFile;
 
-    // IMPORTANT: Your db_connection.php provides this function.
     if (!function_exists('getDatabaseConnection')) {
         throw new RuntimeException(
             'getDatabaseConnection() function is unavailable.'
         );
     }
 
-    // Establish the actual PDO connection.
+    // Get actual PostgreSQL connection.
     $pdo = getDatabaseConnection();
 
-    if (!($pdo instanceof PDO)) {
-        throw new RuntimeException('Invalid database connection.');
+    if (!$pdo instanceof PDO) {
+        throw new RuntimeException(
+            'Invalid database connection returned.'
+        );
     }
 
-    // Retrieve incident reports from PostgreSQL.
+    /*
+     * IMPORTANT:
+     * This is the SAME table used by create.php.
+     *
+     * Do not change the table name unless your actual
+     * PostgreSQL schema confirms a different table.
+     */
+
     $sql = "
         SELECT
             incident_id,
@@ -77,7 +111,7 @@ try {
             gps_accuracy,
             status,
             reported_at
-        FROM incident_reports
+        FROM public.emergency_incidents
         ORDER BY reported_at DESC
     ";
 
@@ -89,30 +123,39 @@ try {
     $data = [];
 
     foreach ($incidents as $row) {
+
         $data[] = [
             'incident_id' => isset($row['incident_id'])
-                ? (int) $row['incident_id'] : null,
+                ? (int) $row['incident_id']
+                : null,
 
             'emergency_type' => $row['emergency_type'] ?? 'Other',
+
             'description' => $row['description'] ?? '',
 
             'persons_affected' => isset($row['persons_affected'])
-                ? (int) $row['persons_affected'] : 0,
+                ? (int) $row['persons_affected']
+                : 0,
 
             'latitude' => isset($row['latitude'])
-                ? (float) $row['latitude'] : null,
+                ? (float) $row['latitude']
+                : null,
 
             'longitude' => isset($row['longitude'])
-                ? (float) $row['longitude'] : null,
+                ? (float) $row['longitude']
+                : null,
 
             'gps_accuracy' => isset($row['gps_accuracy'])
-                ? (float) $row['gps_accuracy'] : null,
+                ? (float) $row['gps_accuracy']
+                : null,
 
             'status' => $row['status'] ?? 'reported',
+
             'reported_at' => $row['reported_at'] ?? null
         ];
     }
 
+    // Return successful response.
     sendJson(200, [
         'success' => true,
         'message' => 'Incident reports retrieved successfully.',
@@ -121,11 +164,16 @@ try {
     ]);
 
 } catch (Throwable $e) {
+
+    // Detailed error is available only in Render logs.
     error_log(
         'MDRRMO Incident API Error: ' .
+        get_class($e) . ': ' .
         $e->getMessage() .
-        ' at ' . $e->getFile() .
-        ':' . $e->getLine()
+        ' at ' .
+        $e->getFile() .
+        ':' .
+        $e->getLine()
     );
 
     sendJson(500, [
